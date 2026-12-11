@@ -147,6 +147,7 @@ minutes and the board retries.
 | Action | Result |
 |---|---|
 | **Tap** | Acknowledge new alerts (LED and banner stop), then cycle through recent alerts (up to 30), then back to home |
+| **Tap HOME** (top-right of an alert) | Jump straight back to the home screen (also acknowledges new alerts) |
 | **Long-press (~1 s)** | Refresh both feeds now |
 | **Hold during power-on** | Open the Wi-Fi / settings portal |
 
@@ -352,3 +353,11 @@ CyberBeacon is one of a small family of free, open-source projects for defenders
 ## 📄 License
 
 [MIT](LICENSE). Feed data belongs to its publishers (CISA, NIST NVD); see [Data sources](#-data-sources).
+
+---
+
+<div align="center">
+
+**Created by Pratik with [Claude](https://claude.com/claude-code)**: human ideas and judgement, AI-powered building.
+
+</div>
