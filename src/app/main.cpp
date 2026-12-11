@@ -173,7 +173,16 @@ static void showCurrent(bool bannerOn) {
   }
 }
 
+static int tapX = -1, tapY = -1;  // screen coords of the current touch
+
 static void onTap() {
+  // HOME button on the alert screen: acknowledge anything new and go straight back.
+  if (screen == ALERT && tapX >= 230 && tapY >= 0 && tapY < 45) {
+    store::ackAll();
+    screen = HOME;
+    showCurrent(true);
+    return;
+  }
   int unacked = store::unackedCount(TIER_RED) + store::unackedCount(TIER_ORANGE);
   if (unacked) {
     store::ackAll();
@@ -208,6 +217,9 @@ static void handleTouch() {
     down = true;
     longFired = false;
     downAt = ms;
+    TS_Point p = ts.getPoint();  // CYD raw range ~200..3700 (x) / 240..3800 (y) in rotation 1
+    tapX = constrain(map(p.x, 200, 3700, 0, 319), 0, 319);
+    tapY = constrain(map(p.y, 240, 3800, 0, 239), 0, 239);
   } else if (now && down && !longFired && ms - downAt > 1200) {
     longFired = true;
     lastTouchMs = ms;
