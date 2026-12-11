@@ -1,0 +1,11 @@
+{
+  "name": "CyberBeacon - CYD ILI9341 (most CYDs)",
+  "version": "__VERSION__",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32",
+      "parts": [{ "path": "firmware/cyberbeacon-cyd-ili9341.bin", "offset": 0 }]
+    }
+  ]
+}

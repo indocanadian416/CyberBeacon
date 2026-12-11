@@ -1,0 +1,11 @@
+{
+  "name": "CyberBeacon - CYD ST7789 (2-USB CYDs)",
+  "version": "__VERSION__",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32",
+      "parts": [{ "path": "firmware/cyberbeacon-cyd-st7789.bin", "offset": 0 }]
+    }
+  ]
+}

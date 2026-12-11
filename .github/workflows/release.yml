@@ -1,0 +1,87 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --upgrade platformio
+      - name: Build both panel variants
+        run: pio run -e cyd -e cyd_st7789
+      - name: Package binaries
+        run: |
+          set -euo pipefail
+          VERSION="$(git describe --tags --always)"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          ESPTOOL=~/.platformio/packages/tool-esptoolpy/esptool.py
+          BOOT_APP0=~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin
+          mkdir -p dist
+          for pair in cyd:ili9341 cyd_st7789:st7789; do
+            env="${pair%%:*}"; panel="${pair##*:}"; b=".pio/build/$env"
+            base="cyberbeacon-$VERSION-cyd-$panel"
+            cp "$b/firmware.bin" "dist/$base-app.bin"
+            python "$ESPTOOL" --chip esp32 merge_bin -o "dist/$base-full.bin" \
+              --flash_mode dio --flash_freq 40m --flash_size 4MB \
+              0x1000 "$b/bootloader.bin" 0x8000 "$b/partitions.bin" 0xe000 "$BOOT_APP0" 0x10000 "$b/firmware.bin"
+          done
+          (cd dist && sha256sum *.bin > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*.bin
+      - name: GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          body: |
+            ## Flashing
+            - **Browser (Chrome/Edge):** https://indocanadian416.github.io/CyberBeacon/
+            - **USB, first install:** `esptool.py --chip esp32 write_flash 0x0 cyberbeacon-${{ env.VERSION }}-cyd-ili9341-full.bin` (use the `st7789` file for ST7789 panels). Note: a full image resets Wi-Fi and settings.
+            - **Over the air (keeps settings):** `CYBERBEACON_OTA_PASSWORD=... CYBERBEACON_HOST=<ip> tools/ota_upload.sh cyberbeacon-${{ env.VERSION }}-cyd-ili9341-app.bin`
+
+            Verify downloads with `sha256sum -c SHA256SUMS.txt` or `gh attestation verify <file> -R indocanadian416/CyberBeacon`.
+
+            See [CHANGELOG.md](https://github.com/indocanadian416/CyberBeacon/blob/main/CHANGELOG.md) for details.
+      - name: Assemble Pages site with installer firmware
+        run: |
+          set -euo pipefail
+          mkdir -p _site/firmware
+          cp -r docs/* _site/
+          for panel in ili9341 st7789; do
+            cp "dist/cyberbeacon-$VERSION-cyd-$panel-full.bin" "_site/firmware/cyberbeacon-cyd-$panel.bin"
+            sed -i "s/__VERSION__/$VERSION/g" "_site/manifest-$panel.json"
+          done
+          sed -i "s/__VERSION__/$VERSION/g" _site/index.html
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  pages:
+    needs: firmware
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

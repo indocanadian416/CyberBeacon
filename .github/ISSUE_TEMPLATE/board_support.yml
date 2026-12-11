@@ -1,0 +1,35 @@
+name: New board support
+description: Request or contribute support for another ESP32 + display board
+labels: [board-support]
+body:
+  - type: input
+    id: board
+    attributes:
+      label: Board name / model
+      placeholder: e.g. ESP32-2432S032C, JC2432W328, LilyGO T-Display-S3
+    validations:
+      required: true
+  - type: input
+    id: link
+    attributes:
+      label: Product or schematic link
+  - type: textarea
+    id: hw
+    attributes:
+      label: Hardware details
+      description: MCU (ESP32 / S3 / C3), flash + PSRAM, display controller and resolution, touch controller, LED pins.
+    validations:
+      required: true
+  - type: textarea
+    id: pins
+    attributes:
+      label: Pin mapping (if known)
+      render: text
+  - type: dropdown
+    id: status
+    attributes:
+      label: Status
+      options:
+        - I'm requesting support
+        - I have it working and can send a PR
+        - I can test builds on this board

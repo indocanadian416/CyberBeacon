@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CyberBeacon: install from your browser</title>
+  <meta name="description" content="A desk-side physical alert beacon for actively exploited zero-days and critical CVEs. Flash an ESP32 Cheap Yellow Display from your browser.">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+  <style>
+    :root { --bg:#0b0d10; --panel:#151a21; --text:#e6e8eb; --dim:#8a93a0; --red:#e5484d; --amber:#f5a524; --green:#30a46c; --link:#5eb0ef; }
+    * { box-sizing: border-box; }
+    body { margin:0; font:16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--text); }
+    main { max-width: 860px; margin: 0 auto; padding: 48px 20px 64px; }
+    h1 { font-size: 2.6rem; margin: 0; letter-spacing: .5px; }
+    h1 span { color: var(--red); }
+    .pitch { color: var(--dim); font-size: 1.15rem; margin: 8px 0 32px; }
+    .card { background: var(--panel); border: 1px solid #222a35; border-radius: 12px; padding: 22px 24px; margin: 18px 0; }
+    h2 { margin-top: 0; font-size: 1.3rem; }
+    .installers { display:grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+    .installer { background:#0f1318; border:1px solid #222a35; border-radius:10px; padding:16px; }
+    .installer h3 { margin: 0 0 4px; font-size: 1.05rem; }
+    .installer p { margin: 0 0 12px; color: var(--dim); font-size: .92rem; }
+    esp-web-install-button button[slot="activate"] { background: var(--red); color: #fff; border: 0; border-radius: 8px; padding: 10px 18px; font-size: 1rem; cursor: pointer; }
+    .tier { display:inline-block; padding: 1px 8px; border-radius: 6px; font-weight: 600; font-size: .9rem; }
+    .red { background: #4a1316; color: #ffb4b6; } .orange { background:#4a3310; color:#ffd59a; }
+    code { background:#0f1318; padding: 1px 6px; border-radius: 4px; }
+    a { color: var(--link); }
+    ol li { margin: 4px 0; }
+    .muted { color: var(--dim); font-size: .9rem; }
+    footer { margin-top: 40px; color: var(--dim); font-size: .9rem; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>🚨 Cyber<span>Beacon</span></h1>
+  <p class="pitch">A desk-side physical alert beacon for actively exploited zero-days and critical CVEs.<br>
+    Firmware <strong>__VERSION__</strong> for the ESP32 "Cheap Yellow Display" (ESP32-2432S028R).</p>
+
+  <div class="card">
+    <h2>⚡ Install from your browser</h2>
+    <p>Use <strong>Chrome or Edge on a desktop</strong>, connect the board with a USB <em>data</em> cable, and pick your panel type.
+      Not sure which one you have? Try ILI9341 first. If the screen stays white after install, use ST7789.</p>
+    <div class="installers">
+      <div class="installer">
+        <h3>CYD: ILI9341</h3>
+        <p>Most ESP32-2432S028R boards (single micro-USB).</p>
+        <esp-web-install-button manifest="manifest-ili9341.json">
+          <button slot="activate">Install (ILI9341)</button>
+          <span slot="unsupported">Your browser doesn't support WebSerial. Use Chrome or Edge on desktop.</span>
+          <span slot="not-allowed">WebSerial needs a secure (https) page.</span>
+        </esp-web-install-button>
+      </div>
+      <div class="installer">
+        <h3>CYD: ST7789</h3>
+        <p>Many "2-USB" boards (micro-USB + USB-C).</p>
+        <esp-web-install-button manifest="manifest-st7789.json">
+          <button slot="activate">Install (ST7789)</button>
+          <span slot="unsupported">Your browser doesn't support WebSerial. Use Chrome or Edge on desktop.</span>
+          <span slot="not-allowed">WebSerial needs a secure (https) page.</span>
+        </esp-web-install-button>
+      </div>
+    </div>
+    <p class="muted">No port listed? Install the CH340 driver
+      (<a href="https://www.wch-ic.com/downloads/CH341SER_EXE.html">Windows</a>,
+      <a href="https://www.wch-ic.com/downloads/CH34XSER_MAC_ZIP.html">macOS</a>) or try another cable.
+      On Linux, add yourself to the <code>dialout</code> group.</p>
+  </div>
+
+  <div class="card">
+    <h2>📶 First boot</h2>
+    <ol>
+      <li>The screen shows the Wi-Fi network <code>CyberBeacon-Setup</code> and a one-time password.</li>
+      <li>Join it from your phone. The setup page opens (or browse to <code>http://192.168.4.1</code>).</li>
+      <li>Choose your <strong>2.4 GHz</strong> Wi-Fi. Optionally set an NVD API key, your time zone and a network-update password.</li>
+      <li>Save. The beacon syncs both feeds silently, then alerts only on new entries.</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2>🖐️ What it tells you</h2>
+    <p><span class="tier red">RED</span> The CVE was added to the <a href="https://www.cisa.gov/known-exploited-vulnerabilities-catalog">CISA KEV catalog</a>, i.e. it is
+      <strong>exploited in the wild</strong>. The LED and banner flash until you tap.</p>
+    <p><span class="tier orange">ORANGE</span> A new CVE in the <a href="https://nvd.nist.gov/">NVD</a> with CVSS v3 &ge; 9.0. Steady amber LED.</p>
+    <p><strong>Tap</strong> to acknowledge and cycle through alerts. <strong>Long-press</strong> to refresh.
+      <strong>Hold the screen while powering on</strong> to change Wi-Fi.
+      A failed feed shows <em>UNAVAILABLE</em> and a blue LED blink. It is never shown as "all clear".</p>
+  </div>
+
+  <div class="card">
+    <h2>🛠️ Prefer the command line?</h2>
+    <p>Grab the binaries from the <a href="https://github.com/indocanadian416/CyberBeacon/releases/latest">latest release</a> or build with PlatformIO / arduino-cli.
+      Instructions, configuration (watchlist, intervals, LED), OTA updates and troubleshooting are in the
+      <a href="https://github.com/indocanadian416/CyberBeacon#readme">README</a>.</p>
+  </div>
+
+  <footer>
+    MIT licensed · <a href="https://github.com/indocanadian416/CyberBeacon">GitHub</a> ·
+    Part of the Cyber family: <a href="https://github.com/indocanadian416/CyberDetect">CyberDetect</a>,
+    <a href="https://github.com/indocanadian416/CyberGator">CyberGator</a><br>
+    Data: CISA KEV and NIST NVD. This product uses data from the NVD API but is not endorsed or certified by the NVD.
+    CyberBeacon is an awareness tool, not a replacement for vulnerability management.
+  </footer>
+</main>
+</body>
+</html>
