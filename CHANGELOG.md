@@ -19,7 +19,7 @@ First public release.
 - Badges: KEV EXPLOITED, CVSS, RANSOMWARE, TRIAGE (CISA forensic triage), WATCH; CISA due date highlighting.
 - Configurable vendor watchlist (enterprise edge plus ICS/OT vendors), intervals, time zone and LED behaviour
   in `include/config.h`.
-- Touch UI (tap to acknowledge/cycle, long-press to refresh), RGB LED states, and a home screen with feed health.
+- Touch UI (tap to acknowledge/cycle, HOME button to jump back, long-press to refresh), RGB LED states, and a home screen with feed health.
 - WiFiManager captive portal `CyberBeacon-Setup` (one-time on-screen password) for Wi-Fi, NVD API key, time
   zone and OTA password.
 - OTA firmware updates over HTTP with Digest auth, image validation and **automatic rollback**; `/status`
