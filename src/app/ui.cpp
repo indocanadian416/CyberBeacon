@@ -260,9 +260,16 @@ void alert(const Alert &a, int index, int total, bool bannerOn) {
   tft.setTextColor(hdrFg, hdr);
   tft.drawString(a.id, 6, 5, 4);
   char buf[96];
+  // HOME button (tap target: top-right 90x40 px, see main.cpp) with the position below it
+  tft.fillRoundRect(244, 4, 72, 26, 5, TFT_BLACK);
+  tft.drawRoundRect(244, 4, 72, 26, 5, TFT_WHITE);
+  tft.setTextColor(TFT_WHITE, TFT_BLACK);
+  tft.setTextDatum(MC_DATUM);
+  tft.drawString("HOME", 280, 17, 2);
   snprintf(buf, sizeof buf, "%d/%d", index + 1, total);
+  tft.setTextColor(DIM, BG);
   tft.setTextDatum(TR_DATUM);
-  tft.drawString(buf, 314, 10, 2);
+  tft.drawString(buf, 316, 40, 2);
   tft.setTextDatum(TL_DATUM);
 
   int x = 4;
