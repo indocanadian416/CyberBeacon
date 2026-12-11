@@ -1,0 +1,18 @@
+# Build output
+.pio/
+.arduino-build/
+dist/
+_site/
+
+# Secrets and personal notes - NEVER commit
+include/secrets.h
+CLAUDE.local.md
+.ota_test
+.env
+*.pem.local
+
+# Logs and editor noise
+*.log
+.vscode/
+.idea/
+.DS_Store
