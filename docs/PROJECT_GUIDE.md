@@ -37,7 +37,7 @@ python3 tools/serial_log.py /dev/ttyUSB0 30 [--no-reset] [--send "status"]   # s
 tools/gen_certs.sh                      # regenerate include/certs.h from /etc/ssl/certs
 ```
 
-Serial console commands: `status`, `refresh`, `ack`, `test red`, `test orange`, `simfail on|off`,
+Serial console commands: `status`, `refresh`, `ack`, `test red`, `test orange`, `test adv`, `simfail on|off`,
 `tz <POSIX TZ>`, `otapass <pw>|-`, `version`.
 
 ## Data sources and parsing
@@ -62,16 +62,24 @@ Serial console commands: `status`, `refresh`, `ack`, `test red`, `test orange`, 
     is deprecated upstream.
   - Rate limits: 5 requests / 30 s without a key, 50 with one. Polling is 30 min without a key, 10 min
     minimum with one.
+- **Canadian Centre for Cyber Security**: Atom feed
+  `https://www.cyber.gc.ca/api/cccs/atom/v1/get?feed=alerts_advisories&lang=en` (~140 KB, ~50 newest
+  entries, no Last-Modified, so it is fetched in full every `ADV_POLL_MINUTES`). Parsed as a stream with
+  `findEither`/`readUntil` (entry: link href, title in CDATA, `<updated>` UTC). The ID (`AL26-031`,
+  `AV26-1279`) comes from the title. AL = critical, always shown; AV only on a watchlist hit. Only
+  entries updated in the last 24 h; `Alert.expires` = updated + 24 h, and `store::expireAdvisories()`
+  removes them even if unacknowledged. Chain: Entrust -> Sectigo R46 -> USERTrust RSA (both roots in
+  the bundle).
 - Text is converted from UTF-8 to ASCII (`sanitizeAscii`), because the TFT fonts can't draw smart quotes.
 
 ## Alert model
 
 - **RED** = listed in KEV (added within `KEV_RECENT_DAYS`). **ORANGE** = NVD CVSS v3 >= `NVD_MIN_CVSS`.
-  Nothing else is shown.
+  **BLUE** (`TIER_ADVISORY`) = Cyber Centre alert/advisory, 24 h only. Nothing else is shown.
 - `NVD_MUTED_SOURCES` (default `cna@vuldb.com`) hides bulk-scored CNAs unless the entry hits the watchlist.
 - The list holds `MAX_ALERTS` (24) entries, ordered unacknowledged first, then newest `date` first, then
   RED before ORANGE, then watchlist hits.
-- Dedupe: a ring of 160 x 20-byte keys (`K`/`N` + CVE ID) plus a KEV `dateAdded` high-water mark, stored
+- Dedupe: a ring of 160 x 20-byte keys (`K`/`N` + CVE ID, `A` + advisory ID) plus a KEV `dateAdded` high-water mark, stored
   in NVS namespace `beacon`. The first sync per feed is silent (no alert storm). If the history is empty
   but the device is marked seeded, it re-seeds silently. Unacknowledged IDs are persisted (`pend`), so
   reboots never lose an alert. An existing ORANGE entry that is later added to KEV re-alerts as RED.
@@ -88,7 +96,6 @@ src/app/net.cpp       Wi-Fi, WiFiManager portal (CyberBeacon-Setup), reconnect b
 src/app/ota.cpp       HTTP Digest-auth firmware upload, rollback verification, /status JSON
 src/app/settings.cpp  NVS settings: NVD key, time zone, OTA password, boot counter
 src/app/ui.cpp        screens (boot, portal, home, alert, OTA progress)
-src/app/temp.cpp      ESP32 internal (die) temperature, smoothed; hidden on chips stuck at raw 128 (53.3 C)
 src/hello/hello.cpp   smoke test
 include/config.h      all tunables (watchlist, intervals, TZ default, LED, guards)
 include/certs.h       root CA bundle (generated)
@@ -117,9 +124,12 @@ docs/                 GitHub Pages site with the ESP Web Tools installer (firmwa
   additions in 7 days grew the vectors to 64/128 slots mid-TLS -> failed allocation -> reboot loop.
   Never `push_back` an unbounded number of Alerts. A fragmentation guard reboots if the largest free
   block stays below 24 KB for 3 minutes.
+- **Never call `temperatureRead()`** (ESP32 internal temperature sensor). With it sampled once a minute,
+  every HTTPS download over ~15 KB was cut (KEV at entry #8, Cyber Centre at #7) and connections were
+  refused; with it disabled, 4/4 downloads succeeded (A/B tested on hardware, Dec 2026).
 - ArduinoJson `IncompleteInput` while streaming = the connection stalled or was reset (now reported as
   "download cut at #N"). In Dec 2026 the reboot loop re-downloaded KEV every ~30 s and the network
-  then reset the board's TLS connections (CISA and NVD) for ~10 min; backoff recovered it. Turning off
+  then reset the board's TLS connections for a while; later cuts were the temperature sensor (above). Turning off
   Wi-Fi modem sleep was tried and made no difference, so the default is kept.
 - **NVS is only 20 KB** and is shared with Wi-Fi. A 4.8 KB blob plus a leftover namespace caused
   `NOT_ENOUGH_SPACE`. Keep blobs small; NVS needs room for a second copy while rewriting.

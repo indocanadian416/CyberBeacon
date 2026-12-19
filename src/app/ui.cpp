@@ -5,7 +5,6 @@
 
 #include "config.h"
 #include "net.h"
-#include "temp.h"
 
 namespace ui {
 
@@ -26,6 +25,8 @@ static constexpr uint16_t YEL = 0xFFE0;
 static constexpr uint16_t CYAN = 0x07FF;
 static constexpr uint16_t MAG = 0xC81F;
 static constexpr uint16_t PURPLE = 0x781F;
+static constexpr uint16_t BLUE = 0x2B7F;     // Cyber Centre advisories
+static constexpr uint16_t BLUE_DK = 0x0010;
 
 void begin() {
   tft.init();
@@ -107,7 +108,7 @@ static void tile(int x, const char *label, int count, bool healthy, uint16_t hot
 
 static void feedLine(int y, const char *name, const FeedStatus &f, int intervalMin, const char *extra) {
   char buf[96], t[8], ok[8];
-  tft.fillRect(0, y, 320, 18, BG);
+  tft.fillRect(0, y, 320, 16, BG);
   tft.setTextColor(TXT, BG);
   tft.drawString(name, 6, y, 2);
   if (!f.lastAttempt) {
@@ -153,14 +154,6 @@ void home(bool full, const char *polling) {
     strlcpy(buf, "WiFi DOWN - retrying", sizeof buf);
   }
   tft.drawString(buf, 4, 2, 2);
-  if (TEMP_SHOW && temp::valid()) {
-    float c = temp::celsius();
-    tft.setTextColor(c >= TEMP_HOT_C ? RED : c >= TEMP_WARN_C ? YEL : DIM, BAR);
-    snprintf(buf, sizeof buf, "chip %dC", (int)lroundf(c));
-    tft.setTextDatum(TC_DATUM);
-    tft.drawString(buf, 160, 2, 2);
-    tft.setTextDatum(TL_DATUM);
-  }
   if (net::timeValid()) {
     struct tm tm;
     localtime_r(&now, &tm);
@@ -182,7 +175,7 @@ void home(bool full, const char *polling) {
   }
 
   store::lock();
-  FeedStatus k = store::kev, n = store::nvd;
+  FeedStatus k = store::kev, n = store::nvd, v = store::adv;
   char ver[16];
   strlcpy(ver, store::kevCatalogVersion, sizeof ver);
   store::unlock();
@@ -194,13 +187,17 @@ void home(bool full, const char *polling) {
   }
   char extra[48];
   snprintf(extra, sizeof extra, "catalog %s", ver[0] ? ver : "?");
-  feedLine(176, "KEV", k, KEV_POLL_MINUTES, extra);
+  feedLine(ADV_ENABLED ? 170 : 176, "KEV", k, KEV_POLL_MINUTES, extra);
   int shown = 0, total = store::count();
   Alert a;
   for (int i = 0; i < total; i++)
     if (store::get(i, a) && a.fromNvd && a.tier == TIER_ORANGE) shown++;
   snprintf(extra, sizeof extra, "%d shown, rest muted", shown);
-  feedLine(196, "NVD", n, nvdMin, n.count24h > shown ? extra : "");
+  feedLine(ADV_ENABLED ? 186 : 196, "NVD", n, nvdMin, n.count24h > shown ? extra : "");
+  if (ADV_ENABLED) {
+    snprintf(extra, sizeof extra, "Cyber Centre: %d in 24h", v.count24h < 0 ? 0 : v.count24h);
+    feedLine(202, "ADV", v, ADV_POLL_MINUTES, extra);
+  }
 
   tft.fillRect(0, 220, 320, 20, BAR);
   if (polling) {
@@ -262,7 +259,8 @@ static int daysUntil(const char *ymd) {
 
 void alert(const Alert &a, int index, int total, bool bannerOn) {
   bool red = a.tier == TIER_RED, kev = red;  // RED tier == listed in CISA KEV
-  uint16_t hdr = red ? RED : AMBER, hdrFg = red ? TFT_WHITE : TFT_BLACK;
+  bool adv = a.tier == TIER_ADVISORY;        // Canadian Centre for Cyber Security
+  uint16_t hdr = red ? RED : adv ? BLUE : AMBER, hdrFg = red || adv ? TFT_WHITE : TFT_BLACK;
   tft.fillScreen(BG);
 
   tft.fillRect(0, 0, 320, 34, hdr);
@@ -282,8 +280,13 @@ void alert(const Alert &a, int index, int total, bool bannerOn) {
   tft.setTextDatum(TL_DATUM);
 
   int x = 4;
-  if (kev) x = badge(x, 38, "KEV EXPLOITED", RED_DK, TFT_WHITE);
-  if (a.cvss >= 0) {
+  if (adv) {
+    x = badge(x, 38, a.id[1] == 'L' ? "CRITICAL ALERT" : "ADVISORY", a.id[1] == 'L' ? RED : BLUE_DK, TFT_WHITE);
+    x = badge(x, 38, "CYBER CENTRE", BAR, TXT);
+  } else if (kev) x = badge(x, 38, "KEV EXPLOITED", RED_DK, TFT_WHITE);
+  if (adv) {
+    // no CVSS for advisories
+  } else if (a.cvss >= 0) {
     snprintf(buf, sizeof buf, "CVSS %.1f", a.cvss);
     x = badge(x, 38, buf, a.cvss >= 9 ? RED : a.cvss >= 7 ? AMBER : YEL, a.cvss >= 9 ? TFT_WHITE : TFT_BLACK);
   } else {
@@ -298,11 +301,16 @@ void alert(const Alert &a, int index, int total, bool bannerOn) {
   wrap(buf, 6, 64, 308, 1, 18, 2);
 
   tft.setTextColor(TXT, BG);
-  wrap(a.desc[0] ? a.desc : "(no description yet)", 6, 86, 308, kev ? 6 : 7, 17, 2);
+  wrap(a.desc[0] ? a.desc : "(no description yet)", 6, 86, 308, kev || adv ? 6 : 7, 17, 2);
 
-  int y = kev ? 190 : 206;
+  int y = kev || adv ? 190 : 206;
   tft.setTextColor(DIM, BG);
-  if (kev) {
+  if (adv) {
+    long left = a.expires ? ((long)a.expires - (long)time(nullptr)) / 3600 : -1;
+    snprintf(buf, sizeof buf, left >= 0 ? "Updated %s  (shown %ldh more)" : "Updated %s", a.date, left);
+    tft.drawString(buf, 6, y, 2);
+    wrap(a.action, 6, y + 18, 308, 1, 17, 2);  // link to the full advisory
+  } else if (kev) {
     snprintf(buf, sizeof buf, "Added %s", a.date);
     tft.drawString(buf, 6, y, 2);
     if (a.due[0]) {
@@ -323,13 +331,16 @@ void alert(const Alert &a, int index, int total, bool bannerOn) {
 
 void banner(const Alert &a, bool on) {
   if (a.acked) return;
-  bool red = a.tier == TIER_RED;
-  uint16_t bb = red ? (on ? RED : BG) : AMBER;
-  uint16_t bf = red ? (on ? TFT_WHITE : RED) : TFT_BLACK;
+  bool red = a.tier == TIER_RED, adv = a.tier == TIER_ADVISORY;
+  uint16_t bb = red ? (on ? RED : BG) : adv ? BLUE : AMBER;
+  uint16_t bf = red ? (on ? TFT_WHITE : RED) : adv ? TFT_WHITE : TFT_BLACK;
   tft.fillRect(0, 222, 320, 18, bb);
   tft.setTextColor(bf, bb);
   tft.setTextDatum(TC_DATUM);
-  tft.drawString(red ? "NEW EXPLOITED VULN - TAP TO ACK" : "NEW CRITICAL CVE - TAP TO ACK", 160, 223, 2);
+  tft.drawString(red   ? "NEW EXPLOITED VULN - TAP TO ACK"
+                 : adv ? "NEW CYBER CENTRE ALERT - TAP TO ACK"
+                       : "NEW CRITICAL CVE - TAP TO ACK",
+                 160, 223, 2);
   tft.setTextDatum(TL_DATUM);
 }
 

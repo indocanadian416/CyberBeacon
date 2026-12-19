@@ -24,8 +24,16 @@ All notable changes to CyberBeacon are documented here. The format follows
   Unacknowledged alerts saved by 1.0.0 are carried over.
 
 ### Added
-- **Chip temperature** from the ESP32's internal sensor: status bar (`chip 48C`, yellow >= 75 C, red >= 85 C),
-  `chip_temp_c` in `/status` and in the `[health]` serial line. Hidden on chips whose sensor is disabled.
+- **Canadian Centre for Cyber Security alerts (BLUE tier).** Every critical alert (AL) and the advisories
+  (AV) that name a watchlist vendor, from the Cyber Centre's public Atom feed, polled every 30 min. They
+  are shown for 24 hours only and then removed automatically, even if unacknowledged. Steady blue LED,
+  blue alert card with a HOME button and the advisory link, an `ADV` line on the home screen,
+  `advisories` in `/status`, serial `test adv`. The first sync is silent, like the other feeds.
+- USERTrust RSA and Sectigo R46 roots in the CA bundle (for cyber.gc.ca).
+
+### Notes
+- A chip-temperature display was tried and dropped: reading the ESP32's internal temperature sensor
+  disturbed Wi-Fi so that every larger HTTPS download was cut about 15 KB in (verified on hardware).
 
 ## [1.0.0] - 2026-12-11
 

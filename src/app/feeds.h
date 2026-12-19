@@ -11,6 +11,9 @@ bool pollNvd(const String &apiKey, std::vector<Alert> &out, int &total24h, char 
 // NVD lookup of specific CVE IDs (for CVSS of KEV entries).
 bool lookupCves(const String &apiKey, const std::vector<String> &ids, std::vector<Alert> &out, char *err,
                 size_t errLen);
+// Canadian Centre for Cyber Security: critical alerts (AL) and watchlist advisories (AV) updated
+// in the last 24 h. count24h = how many are shown.
+bool pollAdvisories(std::vector<Alert> &out, int &count24h, char *err, size_t errLen);
 void forgetEtag();  // force the next KEV poll to download the full catalog
 extern volatile bool simulateFailure;  // serial 'simfail on|off': exercise the feed-failure UI
 }  // namespace feeds

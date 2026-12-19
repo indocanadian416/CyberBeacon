@@ -36,6 +36,10 @@
 // NVD asks unauthenticated clients to stay well below 5 requests / 30 s. Values below
 // 30 min are raised to 30 unless an NVD API key is configured (then minimum is 10).
 #define NVD_POLL_MINUTES 30
+// Canadian Centre for Cyber Security "Alerts and advisories" feed (cyber.gc.ca). Shown for 24 h only:
+// every critical Alert (AL26-xxx), plus Advisories (AV26-xxx) that name a WATCHLIST vendor.
+#define ADV_ENABLED 1
+#define ADV_POLL_MINUTES 30
 // Retry delay after a failed poll starts here and doubles up to the normal interval.
 #define RETRY_MIN_SECONDS 60
 
@@ -77,13 +81,6 @@ static const char *const WATCHLIST[] = {
 #define LED_BRIGHTNESS 255         // 0..255 (the CYD LED is bright; 60 is plenty at night)
 #define LED_FLASH_MS 400           // RED alert flash half-period
 #define LED_FEED_PROBLEM_BLINK 1   // short blue blink every 3 s while a feed or Wi-Fi is failing
-
-// ---------------------------------------------------------------- chip temperature
-// The ESP32's internal sensor reads the die, typically 15-25 C above room temperature.
-// Shown in the status bar ("chip 48C"); it turns yellow / red at these thresholds.
-#define TEMP_SHOW 1                // 0 = hide it
-#define TEMP_WARN_C 75
-#define TEMP_HOT_C 85
 
 // ---------------------------------------------------------------- hardware (CYD ESP32-2432S028R)
 // Display pins/driver live in platformio.ini (TFT_eSPI build flags) so the library is never edited.

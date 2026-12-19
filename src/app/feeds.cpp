@@ -17,6 +17,8 @@ namespace feeds {
 static const char *KEV_URL =
     "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
 static const char *NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0";
+// Canadian Centre for Cyber Security, "Alerts and advisories" (Atom, ~140 KB, ~50 newest entries).
+static const char *ADV_URL = "https://www.cyber.gc.ca/api/cccs/atom/v1/get?feed=alerts_advisories&lang=en";
 static const char *USER_AGENT = "cyd-vuln-alert/1.0 (ESP32)";
 
 // CISA's CDN ignores If-None-Match but honours If-Modified-Since (verified Dec 2026).
@@ -391,6 +393,154 @@ bool lookupCves(const String &apiKey, const std::vector<String> &ids, std::vecto
   if (openGet(r, url, nullptr, apiKey, err, errLen) != 200) return false;
   int total;
   return parseNvd(r, out, total, false, err, errLen);
+}
+
+// ------------------------------------------------------------------ Cyber Centre advisories
+
+// Reads bytes until `end` has been consumed. Stores up to len-1 bytes before it (the rest is
+// skipped), NUL-terminated. False on timeout / connection end.
+static bool readUntil(Stream &s, const char *end, char *out, size_t len) {
+  const size_t m = strlen(end);
+  char tail[16] = "";
+  size_t total = 0;  // bytes consumed, terminator included
+  for (;;) {
+    char c;
+    if (s.readBytes(&c, 1) != 1) return false;
+    if (total < len - 1) out[total] = c;
+    total++;
+    if (total <= m) tail[total - 1] = c;
+    else {
+      memmove(tail, tail + 1, m - 1);
+      tail[m - 1] = c;
+    }
+    if (total >= m && memcmp(tail, end, m) == 0) {
+      out[min(len - 1, total - m)] = 0;  // content only, truncated to fit
+      return true;
+    }
+  }
+}
+
+// Skips forward to whichever of `a` or `b` comes first: 1 = a, 2 = b, 0 = timeout / end.
+static int findEither(Stream &s, const char *a, const char *b) {
+  const size_t la = strlen(a), lb = strlen(b);
+  size_t ma = 0, mb = 0;
+  for (;;) {
+    char c;
+    if (s.readBytes(&c, 1) != 1) return 0;
+    ma = (c == a[ma]) ? ma + 1 : (c == a[0] ? 1 : 0);
+    mb = (c == b[mb]) ? mb + 1 : (c == b[0] ? 1 : 0);
+    if (ma == la) return 1;
+    if (mb == lb) return 2;
+  }
+}
+
+// "2026-12-18T20:34:47Z" -> epoch seconds (UTC). 0 if malformed.
+static time_t parseIsoUtc(const char *iso) {
+  int y, mo, d, h, mi, se;
+  if (sscanf(iso, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &se) != 6) return 0;
+  y -= mo <= 2;  // days from civil (Howard Hinnant)
+  const int era = (y >= 0 ? y : y - 399) / 400;
+  const unsigned yoe = (unsigned)(y - era * 400);
+  const unsigned doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  long days = era * 146097L + (long)doe - 719468L;
+  return (time_t)(days * 86400L + h * 3600L + mi * 60L + se);
+}
+
+// Finds "AL26-031" / "AV26-1279" in a title.
+static bool advisoryId(const char *t, char *out, size_t len) {
+  for (const char *p = t; *p; p++)
+    if (p[0] == 'A' && (p[1] == 'L' || p[1] == 'V') && isdigit((uint8_t)p[2]) && isdigit((uint8_t)p[3]) &&
+        p[4] == '-' && isdigit((uint8_t)p[5])) {
+      int n = 5;
+      while (isdigit((uint8_t)p[n])) n++;
+      snprintf(out, len, "%.*s", n, p);
+      return true;
+    }
+  return false;
+}
+
+static bool newerAdv(const Alert &a, const Alert &b) {
+  if ((a.id[1] == 'L') != (b.id[1] == 'L')) return a.id[1] == 'L';  // critical alerts first
+  return a.expires > b.expires;
+}
+
+bool pollAdvisories(std::vector<Alert> &out, int &count24h, char *err, size_t errLen) {
+  out.clear();
+  out.reserve(MAX_ALERTS);
+  count24h = 0;
+  Request r;
+  uint32_t t0 = millis();
+  if (openGet(r, ADV_URL, nullptr, "", err, errLen) != 200) return false;
+  ReadBufferingStream s(r.http.getStream(), 1536);
+
+  const time_t now = time(nullptr);
+  int parsed = 0, total24h = 0;
+  for (;;) {
+    esp_task_wdt_reset();
+    if (millis() - t0 > FEED_MAX_SECONDS * 1000UL) {
+      snprintf(err, errLen, "timeout after %d entries", parsed);
+      return false;
+    }
+    int f = findEither(s, "<entry>", "</feed>");
+    if (f == 2) break;  // complete document
+    if (f == 0) {
+      snprintf(err, errLen, "download cut at #%d", parsed);
+      return false;
+    }
+    char link[160], title[224], updated[32];
+    if (!s.find((char *)"href=\"") || !readUntil(s, "\"", link, sizeof link) || !s.find((char *)"<title>") ||
+        !readUntil(s, "</title>", title, sizeof title) || !s.find((char *)"<updated>") ||
+        !readUntil(s, "<", updated, sizeof updated)) {
+      snprintf(err, errLen, "download cut at #%d", parsed);
+      return false;
+    }
+    parsed++;
+
+    // Title is usually wrapped in CDATA.
+    char *tt = title;
+    if (strncmp(tt, "<![CDATA[", 9) == 0) tt += 9;
+    if (char *e = strstr(tt, "]]>")) *e = 0;
+    time_t ts = parseIsoUtc(updated);
+    if (!ts || now - ts > 86400 || ts - now > 3600) continue;  // only the last 24 h
+    total24h++;
+
+    Alert a{};
+    if (!advisoryId(tt, a.id, sizeof a.id)) continue;
+    bool critical = a.id[1] == 'L';  // AL = alert (critical), AV = advisory
+    sanitizeAscii(tt, a.desc, sizeof a.desc);
+    if (critical) {
+      strlcpy(a.vendor, "Cyber Centre", sizeof a.vendor);
+      strlcpy(a.product, "Critical alert", sizeof a.product);
+    } else {
+      // "VMware security advisory (AV26-1279)" -> "VMware"
+      const char *e = a.desc;
+      while (*e && strncasecmp(e, " security advisory", 18) != 0) e++;
+      snprintf(a.vendor, sizeof a.vendor, "%.*s", (int)(e - a.desc), a.desc);
+      strlcpy(a.product, "Security advisory", sizeof a.product);
+    }
+    a.watch = watchlistMatch(critical ? "" : a.vendor, "", a.desc);
+    if (!critical && !a.watch) continue;  // AV advisories only for watchlist vendors
+    const char *l = link;
+    if (strncmp(l, "https://", 8) == 0) l += 8;
+    if (strncmp(l, "www.", 4) == 0) l += 4;
+    strlcpy(a.action, l, sizeof a.action);
+    localDate(ts, a.date);
+    a.expires = (uint32_t)(ts + 86400);
+    a.cvss = -1;
+    a.tier = TIER_ADVISORY;
+    a.fromAdv = true;
+    keepBest(out, a, newerAdv);
+  }
+  if (parsed == 0) {
+    snprintf(err, errLen, "no entries");
+    return false;
+  }
+  count24h = out.size();
+  Serial.printf("[adv] %d entries parsed in %lu ms, %d in 24h, %u shown, heap %u\n", parsed, millis() - t0,
+                total24h, out.size(), ESP.getFreeHeap());
+  for (auto &a : out) Serial.printf("[adv]  %-10s %s%s\n", a.id, a.watch ? "WATCH " : "", a.desc);
+  return true;
 }
 
 }  // namespace feeds

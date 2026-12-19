@@ -13,7 +13,6 @@
 #include "net.h"
 #include "ota.h"
 #include "settings.h"
-#include "temp.h"
 #include "ui.h"
 
 #ifdef SOAK_TEST
@@ -66,8 +65,8 @@ static void setStatus(FeedStatus &f, bool ok, time_t now, int count, const char 
 
 static void pollLoop(void *) {
   esp_task_wdt_add(nullptr);
-  time_t nextKev = 0, nextNvd = 0, lastFullKev = 0, lastNvdAttempt = 0;
-  uint32_t kevRetry = RETRY_MIN_SECONDS, nvdRetry = RETRY_MIN_SECONDS;
+  time_t nextKev = 0, nextNvd = 0, nextAdv = 0, lastFullKev = 0, lastNvdAttempt = 0, lastAdvAttempt = 0;
+  uint32_t kevRetry = RETRY_MIN_SECONDS, nvdRetry = RETRY_MIN_SECONDS, advRetry = RETRY_MIN_SECONDS;
   std::vector<Alert> results;
   char err[48];
 
@@ -77,6 +76,7 @@ static void pollLoop(void *) {
     bool forced = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)) > 0;
     esp_task_wdt_reset();
 
+    if (net::timeValid()) store::expireAdvisories(time(nullptr));  // 24 h limit, even while offline
     if (ota::active() || !net::ensureConnected() || !net::timeValid()) continue;
     time_t now = time(nullptr);
 
@@ -95,7 +95,7 @@ static void pollLoop(void *) {
         int fresh = 0;
         if (!notMod) {
           lastFullKev = now;
-          fresh = store::mergeResults(results, true);
+          fresh = store::mergeResults(results, FEED_KEV);
         }
         setStatus(store::kev, true, now, notMod ? -1 : c24, notMod ? "unchanged" : "OK");
         ota::markHealthy();
@@ -121,7 +121,7 @@ static void pollLoop(void *) {
       bool ok = feeds::pollNvd(key, results, total, err, sizeof err);
       pollingWhat = nullptr;
       if (ok) {
-        int fresh = store::mergeResults(results, false);
+        int fresh = store::mergeResults(results, FEED_NVD);
         setStatus(store::nvd, true, now, total, "OK");
         ota::markHealthy();
         Serial.printf("[poll] NVD ok, %d critical in 24h, %d new alert(s)\n", total, fresh);
@@ -149,6 +149,29 @@ static void pollLoop(void *) {
         Serial.printf("[poll] NVD FAILED: %s, retry in %lus\n", err, nvdRetry);
         nextNvd = now + nvdRetry;
         nvdRetry = min<uint32_t>(nvdRetry * 2, (uint32_t)nvdIntervalMin() * 60);
+      }
+      results.clear();
+      results.shrink_to_fit();
+    }
+
+    // ---------------- Cyber Centre advisories (last 24 h)
+    if (ADV_ENABLED && ((forced && now - lastAdvAttempt > 60) || now >= nextAdv)) {
+      lastAdvAttempt = now;
+      pollingWhat = "Cyber Centre";
+      int shown = -1;
+      bool ok = feeds::pollAdvisories(results, shown, err, sizeof err);
+      pollingWhat = nullptr;
+      if (ok) {
+        int fresh = store::mergeResults(results, FEED_ADV);
+        setStatus(store::adv, true, now, shown, "OK");
+        Serial.printf("[poll] advisories ok, %d shown, %d new alert(s)\n", shown, fresh);
+        advRetry = RETRY_MIN_SECONDS;
+        nextAdv = now + ADV_POLL_MINUTES * 60;
+      } else {
+        setStatus(store::adv, false, now, -1, err);
+        Serial.printf("[poll] advisories FAILED: %s, retry in %lus\n", err, advRetry);
+        nextAdv = now + advRetry;
+        advRetry = min<uint32_t>(advRetry * 2, ADV_POLL_MINUTES * 60);
       }
       results.clear();
       results.shrink_to_fit();
@@ -184,7 +207,7 @@ static void onTap() {
     showCurrent(true);
     return;
   }
-  int unacked = store::unackedCount(TIER_RED) + store::unackedCount(TIER_ORANGE);
+  int unacked = store::unackedCount(TIER_RED) + store::unackedCount(TIER_ORANGE) + store::unackedCount(TIER_ADVISORY);
   if (unacked) {
     store::ackAll();
     Serial.printf("[ui] %d alert(s) acknowledged\n", unacked);
@@ -237,10 +260,12 @@ static void handleTouch() {
 static void updateLed(bool phase) {
   bool feedProblem = WiFi.status() != WL_CONNECTED;
   store::lock();
-  feedProblem |= (store::kev.lastAttempt && !store::kev.lastOk) || (store::nvd.lastAttempt && !store::nvd.lastOk);
+  feedProblem |= (store::kev.lastAttempt && !store::kev.lastOk) || (store::nvd.lastAttempt && !store::nvd.lastOk) ||
+                 (store::adv.lastAttempt && !store::adv.lastOk);
   store::unlock();
   if (store::unackedCount(TIER_RED)) led(phase ? 255 : 0, 0, 0);  // flashing red
   else if (store::unackedCount(TIER_ORANGE)) led(255, 60, 0);     // steady amber
+  else if (store::unackedCount(TIER_ADVISORY)) led(0, 90, 255);   // steady blue: Cyber Centre alert
   else if (feedProblem && LED_FEED_PROBLEM_BLINK) led(0, 0, (millis() % 3000) < 150 ? 120 : 0);  // blue blip
   else led(0, 0, 0);
 }
@@ -260,26 +285,27 @@ static const char *resetReasonStr(esp_reset_reason_t r) {
 }
 
 static String statusJson() {
-  char buf[700], tempStr[12] = "null";
-  if (temp::valid()) snprintf(tempStr, sizeof tempStr, "%.1f", temp::celsius());
+  char buf[900];
   store::lock();
   snprintf(buf, sizeof buf,
            "{\"name\":\"CyberBeacon\",\"version\":\"%s\",\"image\":\"%s\",\"uptime_s\":%lu,\"boots\":%u,"
-           "\"reset_reason\":\"%s\",\"heap\":%u,\"heap_min\":%u,\"heap_largest\":%u,\"rssi\":%d,\"chip_temp_c\":%s,"
+           "\"reset_reason\":\"%s\",\"heap\":%u,\"heap_min\":%u,\"heap_largest\":%u,\"rssi\":%d,"
            "\"kev\":{\"ok\":%s,\"detail\":\"%s\",\"last_success\":%ld,\"count_24h\":%d,\"catalog\":\"%s\"},"
            "\"nvd\":{\"ok\":%s,\"detail\":\"%s\",\"last_success\":%ld,\"count_24h\":%d},"
-           "\"alerts\":%d,\"unacked_red\":%d,\"unacked_orange\":%d}\n",
+           "\"advisories\":{\"ok\":%s,\"detail\":\"%s\",\"last_success\":%ld,\"shown_24h\":%d},"
+           "\"alerts\":%d,\"unacked_red\":%d,\"unacked_orange\":%d,\"unacked_advisory\":%d}\n",
            FIRMWARE_VERSION, ota::imageState(), millis() / 1000, settings::boots(), resetReasonStr(esp_reset_reason()),
-           ESP.getFreeHeap(), ESP.getMinFreeHeap(), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), net::rssi(), tempStr,
+           ESP.getFreeHeap(), ESP.getMinFreeHeap(), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), net::rssi(),
            store::kev.lastOk ? "true" : "false", store::kev.detail, (long)store::kev.lastSuccess, store::kev.count24h,
            store::kevCatalogVersion, store::nvd.lastOk ? "true" : "false", store::nvd.detail,
-           (long)store::nvd.lastSuccess, store::nvd.count24h, store::count(), store::unackedCount(TIER_RED),
-           store::unackedCount(TIER_ORANGE));
+           (long)store::nvd.lastSuccess, store::nvd.count24h, store::adv.lastOk ? "true" : "false", store::adv.detail,
+           (long)store::adv.lastSuccess, store::adv.count24h, store::count(), store::unackedCount(TIER_RED),
+           store::unackedCount(TIER_ORANGE), store::unackedCount(TIER_ADVISORY));
   store::unlock();
   return String(buf);
 }
 
-// Serial console: test red | test orange | ack | refresh | status | simfail on|off | tz <posix> |
+// Serial console: test red | test orange | test adv | ack | refresh | status | simfail on|off | tz <posix> |
 //                 otapass <password>|- | version   (serial access implies physical access) | simfail on|off
 static void handleSerial() {
   static String line;
@@ -290,8 +316,8 @@ static void handleSerial() {
       continue;
     }
     line.trim();
-    if (line == "test red" || line == "test orange") {
-      store::injectTest(line == "test red" ? TIER_RED : TIER_ORANGE);
+    if (line == "test red" || line == "test orange" || line == "test adv") {
+      store::injectTest(line == "test red" ? TIER_RED : line == "test orange" ? TIER_ORANGE : TIER_ADVISORY);
       Serial.printf("[cmd] injected %s\n", line.c_str());
     } else if (line == "simfail on" || line == "simfail off") {
       feeds::simulateFailure = line == "simfail on";
@@ -305,13 +331,15 @@ static void handleSerial() {
       Serial.println("[cmd] refresh requested");
     } else if (line == "status") {
       store::lock();
-      Serial.printf("[cmd] KEV ok=%d '%s' 24h=%d | NVD ok=%d '%s' 24h=%d | KEV high-water %s\n", store::kev.lastOk,
-                    store::kev.detail, store::kev.count24h, store::nvd.lastOk, store::nvd.detail,
-                    store::nvd.count24h, store::kevHighWater().c_str());
+      Serial.printf("[cmd] KEV ok=%d '%s' 24h=%d | NVD ok=%d '%s' 24h=%d | ADV ok=%d '%s' shown=%d | KEV high-water %s\n",
+                    store::kev.lastOk, store::kev.detail, store::kev.count24h, store::nvd.lastOk, store::nvd.detail,
+                    store::nvd.count24h, store::adv.lastOk, store::adv.detail, store::adv.count24h,
+                    store::kevHighWater().c_str());
       store::unlock();
       Alert a;
       for (int i = 0; store::get(i, a); i++)
-        Serial.printf("  %2d %s %-17s cvss %4.1f %s%s%s %s / %s\n", i, a.tier == TIER_RED ? "RED" : "ORG", a.id,
+        Serial.printf("  %2d %s %-17s cvss %4.1f %s%s%s %s / %s\n", i,
+                      a.tier == TIER_RED ? "RED" : a.tier == TIER_ORANGE ? "ORG" : "ADV", a.id,
                       a.cvss, a.acked ? "" : "NEW ", a.watch ? "WATCH " : "", a.date, a.vendor, a.product);
     } else if (line.startsWith("tz ")) {
       String tz = line.substring(3);
@@ -332,7 +360,7 @@ static void handleSerial() {
     } else if (line == "version") {
       Serial.printf("[cmd] CyberBeacon %s, image %s, boots %u\n", FIRMWARE_VERSION, ota::imageState(), settings::boots());
     } else if (line.length()) {
-      Serial.println("[cmd] commands: status | refresh | ack | test red | test orange | simfail on|off | tz <posix> | "
+      Serial.println("[cmd] commands: status | refresh | ack | test red | test orange | test adv | simfail on|off | tz <posix> | "
                      "otapass <pw>|- | version");
     }
     line = "";
@@ -352,7 +380,6 @@ void setup() {
                 ota::imageState());
 
   ledInit();
-  temp::sample();
   ui::begin();
   store::begin();
   touchSpi.begin(XPT_CLK, XPT_MISO, XPT_MOSI, XPT_CS);
@@ -410,7 +437,7 @@ void loop() {
   handleSerial();
 
   uint32_t ms = millis();
-  int unacked = store::unackedCount(TIER_RED) + store::unackedCount(TIER_ORANGE);
+  int unacked = store::unackedCount(TIER_RED) + store::unackedCount(TIER_ORANGE) + store::unackedCount(TIER_ADVISORY);
 
   // New alerts jump straight to the alert screen.
   if (unacked > lastUnacked) {
@@ -452,12 +479,10 @@ void loop() {
     static int lowHeapMinutes = 0;
     static uint32_t wifiDownSince = 0;
     lastHealth = ms;
-    temp::sample();
     uint32_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-    Serial.printf("[health] up %lus, heap %u (min %u, largest %u), stack poll %u loop %u, RSSI %d, chip %.1fC, alerts %d (unacked %d)\n",
+    Serial.printf("[health] up %lus, heap %u (min %u, largest %u), stack poll %u loop %u, RSSI %d, alerts %d (unacked %d)\n",
                   ms / 1000, ESP.getFreeHeap(), ESP.getMinFreeHeap(), largest, uxTaskGetStackHighWaterMark(pollTask),
-                  uxTaskGetStackHighWaterMark(nullptr), net::rssi(), temp::valid() ? temp::celsius() : NAN,
-                  store::count(), unacked);
+                  uxTaskGetStackHighWaterMark(nullptr), net::rssi(), store::count(), unacked);
     // Fragmentation guard: TLS needs ~16 KB contiguous blocks. Persisted state makes a reboot harmless.
     lowHeapMinutes = largest < HEAP_MIN_LARGEST_BLOCK && !pollingWhat ? lowHeapMinutes + 1 : 0;
     if (lowHeapMinutes >= 3) {

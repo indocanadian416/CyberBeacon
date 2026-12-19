@@ -8,7 +8,7 @@
 
 namespace store {
 
-FeedStatus kev, nvd;
+FeedStatus kev, nvd, adv;
 char kevCatalogVersion[16] = "";
 
 static SemaphoreHandle_t mtx;
@@ -26,7 +26,7 @@ static constexpr int SEEN_LEN = 20;
 static char seen[SEEN_SLOTS][SEEN_LEN];
 static uint16_t seenHead = 0;
 static bool seenDirty = false;
-static bool seededKev = false, seededNvd = false;
+static bool seededKev = false, seededNvd = false, seededAdv = false;
 static char kevHW[11] = "";
 
 // Unacknowledged alert IDs, persisted so a reboot (power cut, watchdog, OTA) never silently
@@ -42,7 +42,7 @@ static void savePending() {
   memset(next, 0, sizeof next);
   int n = 0;
   for (auto &a : alerts)
-    if (!a.acked && strncmp(a.id, "CVE-TEST", 8) != 0 && n < MAX_ALERTS) strlcpy(next[n++], a.id, SEEN_LEN);
+    if (!a.acked && !strstr(a.id, "-TEST-") && n < MAX_ALERTS) strlcpy(next[n++], a.id, SEEN_LEN);
   if (memcmp(next, pending, sizeof next) != 0) {
     memcpy(pending, next, sizeof next);
     prefs.putBytes("pend", pending, sizeof pending);
@@ -67,6 +67,7 @@ void begin() {
   seenHead = prefs.getUShort("seenHead", 0) % SEEN_SLOTS;
   seededKev = prefs.getBool("seedK", false);
   seededNvd = prefs.getBool("seedN", false);
+  seededAdv = prefs.getBool("seedA", false);
   if (prefs.isKey("kevHW")) prefs.getString("kevHW", kevHW, sizeof kevHW);
   memset(pending, 0, sizeof pending);
   {  // accept a blob written with a different MAX_ALERTS (e.g. 30 before v1.1): keep the first ones
@@ -82,10 +83,10 @@ void begin() {
   if (np) Serial.printf("[store] %d unacknowledged alert(s) restored from before reboot\n", np);
   int n = 0;
   for (auto &s : seen) n += s[0] != 0;
-  if (n == 0 && (seededKev || seededNvd)) {
+  if (n == 0 && (seededKev || seededNvd || seededAdv)) {
     // History lost or unreadable (e.g. NVS corruption, format change): re-seed silently rather
     // than raising an alert storm for everything currently in the feeds.
-    seededKev = seededNvd = false;
+    seededKev = seededNvd = seededAdv = false;
     Serial.println("[store] dedupe history empty -> next sync re-seeds silently");
   }
   nvs_stats_t st;
@@ -141,7 +142,7 @@ static bool makeRoomFor(const Alert &in) {
 
 static void dropUnreported() {
   alerts.erase(std::remove_if(alerts.begin(), alerts.end(),
-                              [](const Alert &a) { return a.acked && !a.fromKev && !a.fromNvd; }),
+                              [](const Alert &a) { return a.acked && !a.fromKev && !a.fromNvd && !a.fromAdv; }),
                alerts.end());
 }
 
@@ -151,24 +152,49 @@ static Alert *find(const char *id) {
   return nullptr;
 }
 
-int mergeResults(std::vector<Alert> &incoming, bool feedKev) {
+static bool &fromFlag(Alert &a, Feed f) { return f == FEED_KEV ? a.fromKev : f == FEED_NVD ? a.fromNvd : a.fromAdv; }
+static bool &seededFlag(Feed f) { return f == FEED_KEV ? seededKev : f == FEED_NVD ? seededNvd : seededAdv; }
+static const char *feedName(Feed f) { return f == FEED_KEV ? "KEV" : f == FEED_NVD ? "NVD" : "advisory"; }
+
+// Advisories live for 24 h only, acknowledged or not: nothing older is kept.
+static int removeAdvisories(bool (*gone)(const Alert &, time_t), time_t now) {
+  size_t before = alerts.size();
+  alerts.erase(std::remove_if(alerts.begin(), alerts.end(),
+                              [&](const Alert &a) { return a.tier == TIER_ADVISORY && gone(a, now); }),
+               alerts.end());
+  return before - alerts.size();
+}
+
+void expireAdvisories(time_t now) {
   lock();
-  bool seeded = feedKev ? seededKev : seededNvd;
+  if (removeAdvisories([](const Alert &a, time_t t) { return a.expires && (time_t)a.expires <= t; }, now)) {
+    savePending();
+    ver++;
+  }
+  unlock();
+}
+
+int mergeResults(std::vector<Alert> &incoming, Feed feed) {
+  lock();
+  const bool feedKev = feed == FEED_KEV;
+  bool seeded = seededFlag(feed);
   int fresh = 0;
 
   // Entries of this feed that the feed no longer reports lose their flag.
   for (auto &a : alerts) {
     bool reported = std::any_of(incoming.begin(), incoming.end(),
                                 [&](const Alert &x) { return strcmp(x.id, a.id) == 0; });
-    if (!reported) (feedKev ? a.fromKev : a.fromNvd) = false;
+    if (!reported) fromFlag(a, feed) = false;
   }
+  if (feed == FEED_ADV)  // fell out of the 24 h window: remove even if unacknowledged
+    removeAdvisories([](const Alert &a, time_t) { return !a.fromAdv; }, 0);
   dropUnreported();  // free their slots before adding anything
 
   char newHW[11];
   strlcpy(newHW, kevHW, sizeof newHW);
   for (auto &in : incoming) {
     char key[SEEN_LEN];
-    snprintf(key, sizeof key, "%c%.17s", feedKev ? 'K' : 'N', in.id);
+    snprintf(key, sizeof key, "%c%.17s", feedKev ? 'K' : feed == FEED_NVD ? 'N' : 'A', in.id);
     // KEV: anything older than the newest dateAdded we have already processed is not "new",
     // even if it fell out of the dedupe ring.
     bool isNew = seeded && !isSeen(key) && (!feedKev || strcmp(in.date, kevHW) >= 0);
@@ -187,6 +213,10 @@ int mergeResults(std::vector<Alert> &incoming, bool feedKev) {
         ex->cvss = cvss >= 0 ? cvss : in.cvss;
         ex->cvssTries = tries;
         ex->acked = acked && !(isNew && oldTier < TIER_RED);  // NVD item escalated into KEV
+      } else if (feed == FEED_ADV) {
+        ex->fromAdv = true;
+        ex->expires = in.expires;  // an update moves the 24 h window
+        strlcpy(ex->desc, in.desc, sizeof ex->desc);
       } else {
         ex->fromNvd = true;
         if (in.cvss >= 0) ex->cvss = in.cvss;
@@ -216,10 +246,10 @@ int mergeResults(std::vector<Alert> &incoming, bool feedKev) {
   }
 
   if (!seeded) {
-    prefs.putBool(feedKev ? "seedK" : "seedN", true);
-    (feedKev ? seededKev : seededNvd) = true;
-    Serial.printf("[store] first %s sync: %u entries recorded silently (no alert storm)\n",
-                  feedKev ? "KEV" : "NVD", incoming.size());
+    prefs.putBool(feedKev ? "seedK" : feed == FEED_NVD ? "seedN" : "seedA", true);
+    seededFlag(feed) = true;
+    Serial.printf("[store] first %s sync: %u entries recorded silently (no alert storm)\n", feedName(feed),
+                  incoming.size());
   }
   persist();
   savePending();
@@ -253,9 +283,12 @@ void applyCvss(const std::vector<Alert> &scored, const std::vector<String> &aske
 
 void injectTest(Tier t) {
   Alert a{};
-  snprintf(a.id, sizeof a.id, "CVE-TEST-%04lu", (unsigned long)(millis() / 1000 % 10000));
+  snprintf(a.id, sizeof a.id, "%s-TEST-%04lu", t == TIER_ADVISORY ? "AL26" : "CVE",
+           (unsigned long)(millis() / 1000 % 10000));
   strlcpy(a.vendor, "TEST", sizeof a.vendor);
-  strlcpy(a.product, t == TIER_RED ? "Synthetic KEV alert" : "Synthetic critical CVE", sizeof a.product);
+  strlcpy(a.product,
+          t == TIER_RED ? "Synthetic KEV alert" : t == TIER_ORANGE ? "Synthetic critical CVE" : "Synthetic cyber alert",
+          sizeof a.product);
   strlcpy(a.desc,
           "This is a synthetic alert injected from the serial console to verify the LED, banner and "
           "acknowledge flow. It is not stored in the dedupe history and disappears after the next poll "
@@ -270,8 +303,12 @@ void injectTest(Tier t) {
   strftime(a.due, sizeof a.due, "%Y-%m-%d", &tm);
   strlcpy(a.action, "Apply mitigations per vendor instructions", sizeof a.action);
   a.tier = t;
-  a.cvss = t == TIER_RED ? 9.8f : 9.1f;
-  // fromKev/fromNvd stay false: the next poll of either feed drops it once acknowledged
+  a.cvss = t == TIER_RED ? 9.8f : t == TIER_ORANGE ? 9.1f : -1;
+  if (t == TIER_ADVISORY) {
+    a.expires = time(nullptr) + 120;  // short, so the 24 h expiry path can be watched in 2 minutes
+    strlcpy(a.action, "cyber.gc.ca/en/alerts-advisories", sizeof a.action);
+  }
+  // fromKev/fromNvd/fromAdv stay false: the next poll of any feed drops it once acknowledged
   a.triage = a.ransomware = t == TIER_RED;
   a.watch = true;
   lock();
