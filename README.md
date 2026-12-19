@@ -52,7 +52,10 @@ adds a vulnerability to the Known Exploited Vulnerabilities catalog, or NVD publ
   **never** shown as "0" or "all clear".
 - **Zero code editing.** First-boot Wi-Fi setup is a captive portal on your phone (`CyberBeacon-Setup`).
 - **Tiny footprint.** The ~2 MB KEV catalog is *streamed* and parsed one entry at a time; it never has to
-  fit in RAM.
+  fit in RAM. The alert list keeps the **24 newest** CVEs, **newest first**, in memory reserved at boot, so
+  a busy KEV week can't exhaust the heap.
+- **Chip temperature.** The ESP32's built-in sensor is shown in the status bar (`chip 48C`, yellow from
+  75 C, red from 85 C) and in `/status`, so you can spot a board that's overheating.
 - **Secure by default:**
   - HTTPS with real root CA validation (no `setInsecure()`).
   - No secrets in the repo.
@@ -91,7 +94,7 @@ Prefer the command line? Download `cyberbeacon-<version>-cyd-ili9341-full.bin` (
 
 ```bash
 pip install esptool
-esptool.py --chip esp32 --baud 921600 write_flash 0x0 cyberbeacon-v1.0.0-cyd-ili9341-full.bin
+esptool.py --chip esp32 --baud 921600 write_flash 0x0 cyberbeacon-v1.1.0-cyd-ili9341-full.bin
 ```
 
 ### B) PlatformIO (recommended for development)
@@ -141,12 +144,12 @@ minutes and the board retries.
 
 | Screen | What you see |
 |---|---|
-| **Home** | Clock, Wi-Fi signal, tiles with *KEV added in 24 h* and *critical CVEs in 24 h*, and each feed's status with the time of its last success. |
+| **Home** | Clock, Wi-Fi signal, chip temperature, tiles with *KEV added in 24 h* and *critical CVEs in 24 h*, and each feed's status with the time of its last success. |
 | **Alert** | Header coloured by tier, badges, vendor / product, description, date added, CISA due date and required action. |
 
 | Action | Result |
 |---|---|
-| **Tap** | Acknowledge new alerts (LED and banner stop), then cycle through recent alerts (up to 30), then back to home |
+| **Tap** | Acknowledge new alerts (LED and banner stop), then cycle through the 24 most recent alerts (newest first), then back to home |
 | **Tap HOME** (top-right of an alert) | Jump straight back to the home screen (also acknowledges new alerts) |
 | **Long-press (~1 s)** | Refresh both feeds now |
 | **Hold during power-on** | Open the Wi-Fi / settings portal |
@@ -170,6 +173,8 @@ Everything tunable lives in one commented file. Rebuild and flash after changes.
 | `NVD_MIN_CVSS` | 9.0 | ORANGE threshold |
 | `NVD_MUTED_SOURCES` | `cna@vuldb.com` | CNAs shown only when they hit the watchlist; `{}` shows everything |
 | `KEV_RECENT_DAYS` | 7 | How long KEV additions stay in the alert list |
+| `MAX_ALERTS` | 24 | Alerts kept in the carousel: the newest ones, newest first (unacknowledged always on top). About 680 bytes of RAM each. |
+| `TEMP_SHOW`, `TEMP_WARN_C`, `TEMP_HOT_C` | on, 75, 85 | Chip temperature in the status bar and its yellow / red thresholds |
 | `TZ_INFO` | `UTC0` | Default time zone (each device can override it in the portal or with the serial `tz` command) |
 | `LED_ENABLED`, `LED_BRIGHTNESS`, `LED_FLASH_MS`, `LED_FEED_PROBLEM_BLINK` | on, 255, 400 ms, on | LED behaviour |
 | `DEVICE_HOSTNAME`, `PORTAL_SSID` | `cyberbeacon`, `CyberBeacon-Setup` | Network identity |
@@ -208,7 +213,7 @@ pio run -e cyd_ota -t upload                  # or: tools/ota_upload.sh path/to/
   successful feed poll. If it crashes before then, the bootloader **rolls back** to the previous firmware
   automatically.
 - **Status:** `curl --digest -u admin:<password> http://<ip>/status` returns health JSON (version, uptime,
-  heap, feed status), handy for Uptime Kuma or Home Assistant.
+  heap, chip temperature, feed status), handy for Uptime Kuma or Home Assistant.
 - **Through NAT:** this works across NAT (e.g. from a VM), unlike espota/ArduinoOTA.
 
 Use the `cyberbeacon-<version>-cyd-*-app.bin` file from a release for OTA. The `-full.bin` is for USB
@@ -264,6 +269,29 @@ The serial monitor prints the exact error (including mbedTLS details).
   key helps.
 - `incomplete: N of M` / `connection lost`: a weak Wi-Fi signal dropped the 2 MB KEV download. Move closer
   to the access point.
+</details>
+
+<details><summary><b>KEV shows FAIL: "download cut at #N" (was "parse #N: IncompleteInput")</b></summary>
+
+The KEV download stopped partway: the connection stalled or dropped, so the catalog is rejected rather
+than shown incomplete. It retries after 1, 2, 4 and 8 minutes, then every 15 minutes, and usually recovers
+on its own. If it keeps happening, check the Wi-Fi signal in the status bar (better than about -75 dBm is
+best) and move the beacon closer to the router. With firmware before 1.1.0, a restart loop could download
+the catalog every 30 seconds until the network started resetting the board's connections.
+</details>
+
+<details><summary><b>The beacon restarts by itself</b></summary>
+
+Check `reset_reason` in `/status` or the boot line on the serial console. Firmware before 1.1.0 could run
+out of memory and restart in a loop when CISA added many entries in one week (30+ in December 2026).
+Update to 1.1.0 or later. `brownout` means the USB supply or cable is too weak: use a 5 V / 1 A adapter and
+a short cable.
+</details>
+
+<details><summary><b>Chip temperature is missing or looks high</b></summary>
+
+It is the ESP32 die temperature, normally 15-25 C above the room. A few ESP32s ship with the sensor
+disabled; then the reading is hidden. Above 85 C, give the board some airflow.
 </details>
 
 <details><summary><b>Can't reach the setup portal</b></summary>

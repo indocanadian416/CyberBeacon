@@ -13,6 +13,7 @@
 #include "net.h"
 #include "ota.h"
 #include "settings.h"
+#include "temp.h"
 #include "ui.h"
 
 #ifdef SOAK_TEST
@@ -259,16 +260,17 @@ static const char *resetReasonStr(esp_reset_reason_t r) {
 }
 
 static String statusJson() {
-  char buf[640];
+  char buf[700], tempStr[12] = "null";
+  if (temp::valid()) snprintf(tempStr, sizeof tempStr, "%.1f", temp::celsius());
   store::lock();
   snprintf(buf, sizeof buf,
            "{\"name\":\"CyberBeacon\",\"version\":\"%s\",\"image\":\"%s\",\"uptime_s\":%lu,\"boots\":%u,"
-           "\"reset_reason\":\"%s\",\"heap\":%u,\"heap_min\":%u,\"heap_largest\":%u,\"rssi\":%d,"
+           "\"reset_reason\":\"%s\",\"heap\":%u,\"heap_min\":%u,\"heap_largest\":%u,\"rssi\":%d,\"chip_temp_c\":%s,"
            "\"kev\":{\"ok\":%s,\"detail\":\"%s\",\"last_success\":%ld,\"count_24h\":%d,\"catalog\":\"%s\"},"
            "\"nvd\":{\"ok\":%s,\"detail\":\"%s\",\"last_success\":%ld,\"count_24h\":%d},"
            "\"alerts\":%d,\"unacked_red\":%d,\"unacked_orange\":%d}\n",
            FIRMWARE_VERSION, ota::imageState(), millis() / 1000, settings::boots(), resetReasonStr(esp_reset_reason()),
-           ESP.getFreeHeap(), ESP.getMinFreeHeap(), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), net::rssi(),
+           ESP.getFreeHeap(), ESP.getMinFreeHeap(), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), net::rssi(), tempStr,
            store::kev.lastOk ? "true" : "false", store::kev.detail, (long)store::kev.lastSuccess, store::kev.count24h,
            store::kevCatalogVersion, store::nvd.lastOk ? "true" : "false", store::nvd.detail,
            (long)store::nvd.lastSuccess, store::nvd.count24h, store::count(), store::unackedCount(TIER_RED),
@@ -350,6 +352,7 @@ void setup() {
                 ota::imageState());
 
   ledInit();
+  temp::sample();
   ui::begin();
   store::begin();
   touchSpi.begin(XPT_CLK, XPT_MISO, XPT_MOSI, XPT_CS);
@@ -449,10 +452,12 @@ void loop() {
     static int lowHeapMinutes = 0;
     static uint32_t wifiDownSince = 0;
     lastHealth = ms;
+    temp::sample();
     uint32_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-    Serial.printf("[health] up %lus, heap %u (min %u, largest %u), stack poll %u loop %u, RSSI %d, alerts %d (unacked %d)\n",
+    Serial.printf("[health] up %lus, heap %u (min %u, largest %u), stack poll %u loop %u, RSSI %d, chip %.1fC, alerts %d (unacked %d)\n",
                   ms / 1000, ESP.getFreeHeap(), ESP.getMinFreeHeap(), largest, uxTaskGetStackHighWaterMark(pollTask),
-                  uxTaskGetStackHighWaterMark(nullptr), net::rssi(), store::count(), unacked);
+                  uxTaskGetStackHighWaterMark(nullptr), net::rssi(), temp::valid() ? temp::celsius() : NAN,
+                  store::count(), unacked);
     // Fragmentation guard: TLS needs ~16 KB contiguous blocks. Persisted state makes a reboot harmless.
     lowHeapMinutes = largest < HEAP_MIN_LARGEST_BLOCK && !pollingWhat ? lowHeapMinutes + 1 : 0;
     if (lowHeapMinutes >= 3) {

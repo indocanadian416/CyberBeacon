@@ -5,6 +5,28 @@ All notable changes to CyberBeacon are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-19
+
+### Fixed
+- **Restart loop after a busy KEV week.** With 37 KEV additions in seven days (22 on 2026-12-16), the
+  alert vector grew to 64 slots (~43 KB contiguous) mid-download and the merge step briefly needed ~87 KB,
+  while TLS held most of the heap. The allocation failed and the board rebooted, over and over. The lists
+  are now capped at `MAX_ALERTS` and reserved before TLS starts, and the merge evicts in place, so they
+  never reallocate.
+- **KEV "parse #8: IncompleteInput".** The download was cut partway. The reboot loop re-downloaded the 2 MB
+  catalog about every 30 s, and the network then started resetting the board's connections (CISA and NVD
+  alike). With the loop gone, the normal retry backoff lets it recover; verified on hardware. The error
+  now reads "download cut at #N", with heap and RSSI logged on serial.
+
+### Changed
+- The alert list keeps the **24 newest** CVEs (`MAX_ALERTS` 30 -> 24), sorted **newest first**
+  (unacknowledged alerts still on top; on the same day KEV comes before NVD, then watchlist hits).
+  Unacknowledged alerts saved by 1.0.0 are carried over.
+
+### Added
+- **Chip temperature** from the ESP32's internal sensor: status bar (`chip 48C`, yellow >= 75 C, red >= 85 C),
+  `chip_temp_c` in `/status` and in the `[health]` serial line. Hidden on chips whose sensor is disabled.
+
 ## [1.0.0] - 2026-12-11
 
 First public release.
@@ -31,5 +53,6 @@ First public release.
 - PlatformIO and arduino-cli builds, CI, tagged releases with checksums and build provenance, and a browser
   installer (ESP Web Tools) on GitHub Pages.
 
-[Unreleased]: https://github.com/indocanadian416/CyberBeacon/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/indocanadian416/CyberBeacon/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/indocanadian416/CyberBeacon/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/indocanadian416/CyberBeacon/releases/tag/v1.0.0

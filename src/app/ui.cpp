@@ -5,6 +5,7 @@
 
 #include "config.h"
 #include "net.h"
+#include "temp.h"
 
 namespace ui {
 
@@ -152,6 +153,14 @@ void home(bool full, const char *polling) {
     strlcpy(buf, "WiFi DOWN - retrying", sizeof buf);
   }
   tft.drawString(buf, 4, 2, 2);
+  if (TEMP_SHOW && temp::valid()) {
+    float c = temp::celsius();
+    tft.setTextColor(c >= TEMP_HOT_C ? RED : c >= TEMP_WARN_C ? YEL : DIM, BAR);
+    snprintf(buf, sizeof buf, "chip %dC", (int)lroundf(c));
+    tft.setTextDatum(TC_DATUM);
+    tft.drawString(buf, 160, 2, 2);
+    tft.setTextDatum(TL_DATUM);
+  }
   if (net::timeValid()) {
     struct tm tm;
     localtime_r(&now, &tm);

@@ -44,8 +44,9 @@
 #define NVD_MIN_CVSS 9.0f
 // KEV entries added within this many days are kept in the alert list.
 #define KEV_RECENT_DAYS 7
-// How many alerts are kept in memory for the touch carousel.
-#define MAX_ALERTS 30
+// How many alerts are kept for the touch carousel: the newest ones, newest first. Each takes
+// about 680 bytes of RAM, reserved once at boot; keep it modest (no PSRAM on the CYD).
+#define MAX_ALERTS 24
 // Seconds on an alert screen with no touch before returning home (when nothing is unacknowledged).
 #define ALERT_SCREEN_TIMEOUT_S 90
 
@@ -76,6 +77,13 @@ static const char *const WATCHLIST[] = {
 #define LED_BRIGHTNESS 255         // 0..255 (the CYD LED is bright; 60 is plenty at night)
 #define LED_FLASH_MS 400           // RED alert flash half-period
 #define LED_FEED_PROBLEM_BLINK 1   // short blue blink every 3 s while a feed or Wi-Fi is failing
+
+// ---------------------------------------------------------------- chip temperature
+// The ESP32's internal sensor reads the die, typically 15-25 C above room temperature.
+// Shown in the status bar ("chip 48C"); it turns yellow / red at these thresholds.
+#define TEMP_SHOW 1                // 0 = hide it
+#define TEMP_WARN_C 75
+#define TEMP_HOT_C 85
 
 // ---------------------------------------------------------------- hardware (CYD ESP32-2432S028R)
 // Display pins/driver live in platformio.ini (TFT_eSPI build flags) so the library is never edited.

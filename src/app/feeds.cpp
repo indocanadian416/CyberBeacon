@@ -6,6 +6,7 @@
 #include <HTTPClient.h>
 #include <StreamUtils.h>
 #include <WiFiClientSecure.h>
+#include <WiFi.h>
 #include <esp_task_wdt.h>
 
 #include "certs.h"
@@ -102,6 +103,39 @@ static int openGet(Request &r, const String &url, const char *ifModifiedSince, c
 // Copy a JSON string into a fixed buffer, converted to display-safe ASCII.
 static void put(char *dst, size_t len, JsonVariantConst v) { sanitizeAscii(v | "", dst, len); }
 
+// Keeps at most MAX_ALERTS entries, replacing the lowest-ranked one when full. The vector is
+// reserved before the TLS connection opens and never grows past that, so no large contiguous
+// allocation is needed while TLS holds most of the heap. (A burst of 30+ KEV additions in one week
+// used to grow it to 64 x 680 B mid-download, fail the allocation and reboot the board.)
+// better(a, b) = a ranks above b.
+template <typename Better>
+static void keepBest(std::vector<Alert> &out, const Alert &a, Better better) {
+  if ((int)out.size() < MAX_ALERTS) {
+    out.push_back(a);
+    return;
+  }
+  auto worst = out.begin();
+  for (auto it = out.begin() + 1; it != out.end(); ++it)
+    if (better(*worst, *it)) worst = it;
+  if (better(a, *worst)) *worst = a;
+}
+static bool newerKev(const Alert &a, const Alert &b) { return strcmp(a.date, b.date) > 0; }
+static bool betterNvd(const Alert &a, const Alert &b) {
+  if (a.watch != b.watch) return a.watch;
+  return strcmp(a.date, b.date) > 0;
+}
+
+// ArduinoJson reports a stream that stopped mid-element as IncompleteInput: that is the network
+// (stall longer than the read timeout, or the server/TLS closed the connection), not bad JSON.
+static void parseError(char *err, size_t errLen, DeserializationError de, int parsed) {
+  if (de == DeserializationError::IncompleteInput)
+    snprintf(err, errLen, "download cut at #%d", parsed);
+  else
+    snprintf(err, errLen, "parse #%d: %s", parsed, de.c_str());
+  Serial.printf("[feed] %s (heap %u, largest %u, RSSI %d)\n", err, ESP.getFreeHeap(),
+                heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), WiFi.RSSI());
+}
+
 // KEV requiredAction is mostly BOD boilerplate; keep the first clause.
 static void shortenAction(char *s) {
   static const char *cuts[] = {", ensuring", " ensuring compliance", ". "};
@@ -113,6 +147,7 @@ static void shortenAction(char *s) {
 
 bool pollKev(std::vector<Alert> &out, int &count24h, bool &notModified, char *err, size_t errLen) {
   out.clear();
+  out.reserve(MAX_ALERTS);  // before TLS: the only allocation this vector will need
   notModified = false;
   Request r;
   uint32_t t0 = millis();
@@ -165,7 +200,7 @@ bool pollKev(std::vector<Alert> &out, int &count24h, bool &notModified, char *er
     }
     DeserializationError de = deserializeJson(doc, s, DeserializationOption::Filter(filter));
     if (de) {
-      snprintf(err, errLen, "parse #%d: %s", parsed, de.c_str());
+      parseError(err, errLen, de, parsed);
       return false;
     }
     parsed++;
@@ -189,7 +224,7 @@ bool pollKev(std::vector<Alert> &out, int &count24h, bool &notModified, char *er
       char name[128];
       put(name, sizeof name, doc["vulnerabilityName"]);
       a.watch = watchlistMatch(a.vendor, a.product, name);
-      if (a.id[0]) out.push_back(a);
+      if (a.id[0]) keepBest(out, a, newerKev);  // newest MAX_ALERTS only
     }
     // next element: ',' continues, ']' ends the array
     int c = peekNonWs(s);
@@ -278,7 +313,7 @@ static bool parseNvd(Request &r, std::vector<Alert> &out, int &total, bool filte
     }
     DeserializationError de = deserializeJson(doc, s, DeserializationOption::Filter(filter));
     if (de) {
-      snprintf(err, errLen, "parse #%d: %s", parsed, de.c_str());
+      parseError(err, errLen, de, parsed);
       return false;
     }
     parsed++;
@@ -310,7 +345,8 @@ static bool parseNvd(Request &r, std::vector<Alert> &out, int &total, bool filte
       Serial.printf("[nvd]  %-17s %4.1f %-22.22s %-24.24s %s\n", a.id, a.cvss, src, a.vendor, keep ? "SHOW" : "muted");
     if (keep) {
       if (!a.vendor[0]) strlcpy(a.vendor, src, sizeof a.vendor);  // better than blank
-      out.push_back(a);
+      if (filterMode) keepBest(out, a, betterNvd);  // watchlist hits, then newest
+      else out.push_back(a);                         // CVSS lookups: at most 20 IDs, reserved
       kept++;
     }
     int c = peekNonWs(s);
@@ -332,6 +368,7 @@ static bool parseNvd(Request &r, std::vector<Alert> &out, int &total, bool filte
 
 bool pollNvd(const String &apiKey, std::vector<Alert> &out, int &total24h, char *err, size_t errLen) {
   out.clear();
+  out.reserve(MAX_ALERTS);
   time_t now = time(nullptr), start = now - 86400;
   char a[32], b[32];
   struct tm tm;
@@ -347,6 +384,7 @@ bool lookupCves(const String &apiKey, const std::vector<String> &ids, std::vecto
                 size_t errLen) {
   out.clear();
   if (ids.empty()) return true;
+  out.reserve(ids.size());
   String url = String(NVD_URL) + "?cveIds=";
   for (size_t i = 0; i < ids.size(); i++) url += (i ? "," : "") + ids[i];
   Request r;

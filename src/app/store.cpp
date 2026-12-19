@@ -69,7 +69,14 @@ void begin() {
   seededNvd = prefs.getBool("seedN", false);
   if (prefs.isKey("kevHW")) prefs.getString("kevHW", kevHW, sizeof kevHW);
   memset(pending, 0, sizeof pending);
-  if (prefs.isKey("pend") && prefs.getBytesLength("pend") == sizeof pending) prefs.getBytes("pend", pending, sizeof pending);
+  {  // accept a blob written with a different MAX_ALERTS (e.g. 30 before v1.1): keep the first ones
+    size_t plen = prefs.isKey("pend") ? prefs.getBytesLength("pend") : 0;
+    char old[64][SEEN_LEN];  // 1.3 KB of stack, setup only
+    if (plen && plen % SEEN_LEN == 0 && plen <= sizeof old && prefs.getBytes("pend", old, plen) == plen)
+      memcpy(pending, old, min(plen, sizeof pending));
+    for (auto &p : pending) p[SEEN_LEN - 1] = 0;
+  }
+  alerts.reserve(MAX_ALERTS + 1);  // fixed capacity from boot; the list never grows past it
   int np = 0;
   for (auto &p : pending) np += p[0] != 0;
   if (np) Serial.printf("[store] %d unacknowledged alert(s) restored from before reboot\n", np);
@@ -109,13 +116,33 @@ static void persist() {
   }
 }
 
+// Display order: unacknowledged first, then newest first; same day: KEV before NVD, watchlist first.
 static bool before(const Alert &a, const Alert &b) {
   if (a.acked != b.acked) return !a.acked;
-  if (a.tier != b.tier) return a.tier > b.tier;
-  if (a.watch != b.watch) return a.watch;
   int d = strcmp(a.date, b.date);
   if (d) return d > 0;
+  if (a.tier != b.tier) return a.tier > b.tier;
+  if (a.watch != b.watch) return a.watch;
   return strcmp(a.id, b.id) > 0;
+}
+
+// Frees one slot for `in` when the list is full, evicting the lowest-ranked acknowledged entry
+// (else the lowest overall). Returns false when `in` is acknowledged and ranks below that entry,
+// i.e. it should simply not be added. Unacknowledged alerts are never dropped this way.
+static bool makeRoomFor(const Alert &in) {
+  if ((int)alerts.size() < MAX_ALERTS) return true;
+  std::stable_sort(alerts.begin(), alerts.end(), before);
+  auto it = std::find_if(alerts.rbegin(), alerts.rend(), [](const Alert &a) { return a.acked; });
+  auto victim = it != alerts.rend() ? std::next(it).base() : alerts.end() - 1;
+  if (in.acked && !before(in, *victim)) return false;
+  alerts.erase(victim);
+  return true;
+}
+
+static void dropUnreported() {
+  alerts.erase(std::remove_if(alerts.begin(), alerts.end(),
+                              [](const Alert &a) { return a.acked && !a.fromKev && !a.fromNvd; }),
+               alerts.end());
 }
 
 static Alert *find(const char *id) {
@@ -135,6 +162,7 @@ int mergeResults(std::vector<Alert> &incoming, bool feedKev) {
                                 [&](const Alert &x) { return strcmp(x.id, a.id) == 0; });
     if (!reported) (feedKev ? a.fromKev : a.fromNvd) = false;
   }
+  dropUnreported();  // free their slots before adding anything
 
   char newHW[11];
   strlcpy(newHW, kevHW, sizeof newHW);
@@ -169,6 +197,7 @@ int mergeResults(std::vector<Alert> &incoming, bool feedKev) {
     } else {
       bool restore = isPending(in.id);  // was unacknowledged when the device last rebooted
       in.acked = !isNew && !restore;
+      if (!makeRoomFor(in)) continue;  // older than all 24 kept entries and already seen
       if (isNew) fresh++;
       alerts.push_back(in);
     }
@@ -178,10 +207,7 @@ int mergeResults(std::vector<Alert> &incoming, bool feedKev) {
     prefs.putString("kevHW", kevHW);
   }
 
-  // Drop acknowledged entries that neither feed reports any more.
-  alerts.erase(std::remove_if(alerts.begin(), alerts.end(),
-                              [](const Alert &a) { return a.acked && !a.fromKev && !a.fromNvd; }),
-               alerts.end());
+  dropUnreported();
   std::stable_sort(alerts.begin(), alerts.end(), before);
   while ((int)alerts.size() > MAX_ALERTS) {
     // evict the lowest-priority acknowledged entry, else the lowest overall

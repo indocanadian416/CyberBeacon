@@ -69,6 +69,8 @@ Serial console commands: `status`, `refresh`, `ack`, `test red`, `test orange`, 
 - **RED** = listed in KEV (added within `KEV_RECENT_DAYS`). **ORANGE** = NVD CVSS v3 >= `NVD_MIN_CVSS`.
   Nothing else is shown.
 - `NVD_MUTED_SOURCES` (default `cna@vuldb.com`) hides bulk-scored CNAs unless the entry hits the watchlist.
+- The list holds `MAX_ALERTS` (24) entries, ordered unacknowledged first, then newest `date` first, then
+  RED before ORANGE, then watchlist hits.
 - Dedupe: a ring of 160 x 20-byte keys (`K`/`N` + CVE ID) plus a KEV `dateAdded` high-water mark, stored
   in NVS namespace `beacon`. The first sync per feed is silent (no alert storm). If the history is empty
   but the device is marked seeded, it re-seeds silently. Unacknowledged IDs are persisted (`pend`), so
@@ -86,6 +88,7 @@ src/app/net.cpp       Wi-Fi, WiFiManager portal (CyberBeacon-Setup), reconnect b
 src/app/ota.cpp       HTTP Digest-auth firmware upload, rollback verification, /status JSON
 src/app/settings.cpp  NVS settings: NVD key, time zone, OTA password, boot counter
 src/app/ui.cpp        screens (boot, portal, home, alert, OTA progress)
+src/app/temp.cpp      ESP32 internal (die) temperature, smoothed; hidden on chips stuck at raw 128 (53.3 C)
 src/hello/hello.cpp   smoke test
 include/config.h      all tunables (watchlist, intervals, TZ default, LED, guards)
 include/certs.h       root CA bundle (generated)
@@ -108,8 +111,16 @@ docs/                 GitHub Pages site with the ESP Web Tools installer (firmwa
   ISRG Root X2 -> ISRG Root X1). The bundle holds ISRG X1/X2 + DigiCert G2/G3. `setInsecure()` is never
   used. Time must be synced before TLS.
 - **Memory**: the heap is about 280 KB at boot, with a low of about 95-100 KB during TLS. Never hold two
-  TLS sessions at once. A fragmentation guard reboots if the largest free block stays below 24 KB for 3
-  minutes.
+  TLS sessions at once. `Alert` is ~680 B: feed result vectors are `reserve(MAX_ALERTS)`d *before* the
+  TLS connection and filled with `keepBest()` (bounded, never reallocates); the store reserves
+  `MAX_ALERTS + 1` at boot and `mergeResults` evicts in place (`makeRoomFor`). In Dec 2026, 37 KEV
+  additions in 7 days grew the vectors to 64/128 slots mid-TLS -> failed allocation -> reboot loop.
+  Never `push_back` an unbounded number of Alerts. A fragmentation guard reboots if the largest free
+  block stays below 24 KB for 3 minutes.
+- ArduinoJson `IncompleteInput` while streaming = the connection stalled or was reset (now reported as
+  "download cut at #N"). In Dec 2026 the reboot loop re-downloaded KEV every ~30 s and the network
+  then reset the board's TLS connections (CISA and NVD) for ~10 min; backoff recovered it. Turning off
+  Wi-Fi modem sleep was tried and made no difference, so the default is kept.
 - **NVS is only 20 KB** and is shared with Wi-Fi. A 4.8 KB blob plus a leftover namespace caused
   `NOT_ENOUGH_SPACE`. Keep blobs small; NVS needs room for a second copy while rewriting.
 - **Cross-core timestamps**: compare `millis()` values written by the other task with a fresh read and
