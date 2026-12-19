@@ -23,7 +23,9 @@
     .installer p { margin: 0 0 12px; color: var(--dim); font-size: .92rem; }
     esp-web-install-button button[slot="activate"] { background: var(--red); color: #fff; border: 0; border-radius: 8px; padding: 10px 18px; font-size: 1rem; cursor: pointer; }
     .tier { display:inline-block; padding: 1px 8px; border-radius: 6px; font-weight: 600; font-size: .9rem; }
-    .red { background: #4a1316; color: #ffb4b6; } .orange { background:#4a3310; color:#ffd59a; }
+    .red { background: #4a1316; color: #ffb4b6; } .orange { background:#4a3310; color:#ffd59a; } .blue { background:#12305f; color:#b4d4ff; }
+    .byline { color: var(--dim); margin: 4px 0 0; font-size: .95rem; }
+    .byline strong { color: var(--text); }
     code { background:#0f1318; padding: 1px 6px; border-radius: 4px; }
     a { color: var(--link); }
     ol li { margin: 4px 0; }
@@ -34,7 +36,9 @@
 <body>
 <main>
   <h1>🚨 Cyber<span>Beacon</span></h1>
-  <p class="pitch">A desk-side physical alert beacon for actively exploited zero-days and critical CVEs.<br>
+  <p class="byline">Created by <strong>Pratik</strong></p>
+  <p class="pitch">A desk-side physical alert beacon for actively exploited zero-days, critical CVEs and
+    critical Canadian Cyber Centre alerts.<br>
     Firmware <strong>__VERSION__</strong> for the ESP32 "Cheap Yellow Display" (ESP32-2432S028R).</p>
 
   <div class="card">
@@ -85,10 +89,26 @@
     <p><strong>Tap</strong> to acknowledge and cycle through alerts; <strong>HOME</strong> (top-right) jumps back. <strong>Long-press</strong> to refresh.
       <strong>Hold the screen while powering on</strong> to change Wi-Fi.
       A failed feed shows <em>UNAVAILABLE</em> and a blue LED blink. It is never shown as "all clear".</p>
-    <p><span class="tier" style="background:#2563eb;color:#fff">BLUE</span> A critical alert from the
+    <p><span class="tier blue">BLUE</span> A critical alert from the
       <a href="https://www.cyber.gc.ca/en/alerts-advisories">Canadian Centre for Cyber Security</a>, or one of its advisories
       for a vendor on your watchlist. Shown for <strong>24 hours</strong>, then removed automatically. Steady blue LED.</p>
     <p>The beacon keeps the <strong>24 newest</strong> alerts, <strong>newest first</strong>.</p>
+  </div>
+
+  <div class="card">
+    <h2>🆕 What's new in 1.1.0</h2>
+    <ul>
+      <li><strong>Fixed: restart loop.</strong> After a busy KEV week (37 additions in 7 days) the board ran out of memory
+        and restarted every 30 seconds. Alert lists now use fixed memory reserved at boot.</li>
+      <li><strong>Fixed: "KEV FAIL / parse #8: IncompleteInput".</strong> Downloads now finish reliably; a cut download
+        is reported as "download cut at #N" and retried with backoff.</li>
+      <li><strong>Changed:</strong> keeps the <strong>24 newest</strong> alerts, newest first.</li>
+      <li><strong>New: Canadian Cyber Centre alerts</strong> (blue): critical alerts plus advisories for your watchlist
+        vendors, shown for 24 hours only.</li>
+    </ul>
+    <p class="muted">Already running 1.0.0? Install again with the button above. The browser install writes a complete
+      image, so you'll run the one-minute Wi-Fi setup again. To keep your settings, update over the network instead
+      (see the README). Full list in the <a href="https://github.com/indocanadian416/CyberBeacon/blob/main/CHANGELOG.md">changelog</a>.</p>
   </div>
 
   <div class="card">
@@ -102,7 +122,8 @@
     Created by Pratik · MIT licensed · <a href="https://github.com/indocanadian416/CyberBeacon">GitHub</a> ·
     Part of the Cyber family: <a href="https://github.com/indocanadian416/CyberDetect">CyberDetect</a>,
     <a href="https://github.com/indocanadian416/CyberGator">CyberGator</a><br>
-    Data: CISA KEV and NIST NVD. This product uses data from the NVD API but is not endorsed or certified by the NVD.
+    Data: CISA KEV, NIST NVD and the Canadian Centre for Cyber Security. This product uses data from the NVD API but
+    is not endorsed or certified by the NVD, and is not affiliated with the Cyber Centre.
     CyberBeacon is an awareness tool, not a replacement for vulnerability management.
   </footer>
 </main>
